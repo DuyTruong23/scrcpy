@@ -241,6 +241,10 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
             SystemClock.sleep(500);
         }
 
+        if (!camera && supportsInputEvents) {
+            openLumenSession();
+        }
+
         boolean alive = true;
         while (!Thread.currentThread().isInterrupted() && alive) {
             alive = handleEvent();
@@ -468,15 +472,49 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
     }
 
     private int injectText(String text) {
+        boolean lumenIme = LumenText.lumenImeActive();
         int successCount = 0;
-        for (char c : text.toCharArray()) {
-            if (!injectChar(c)) {
-                Ln.w("Could not inject char u+" + String.format("%04x", (int) c));
+        for (int i = 0; i < text.length(); ) {
+            int codePoint = text.codePointAt(i);
+            i += Character.charCount(codePoint);
+            boolean ok;
+            if (lumenIme && LumenText.needsTextKey(codePoint)) {
+                ok = injectLumenTextKey(codePoint);
+            } else {
+                ok = Character.isBmpCodePoint(codePoint) && injectChar((char) codePoint);
+            }
+            if (!ok) {
+                Ln.w("Could not inject char u+" + String.format("%04x", codePoint));
                 continue;
             }
             successCount++;
         }
         return successCount;
+    }
+
+    private boolean injectLumenTextKey(int codePoint) {
+        int actionDisplayId = getActionDisplayId();
+        if (actionDisplayId == Device.DISPLAY_ID_NONE) {
+            return false;
+        }
+        long now = SystemClock.uptimeMillis();
+        int scanCode = LumenText.scanCode(codePoint);
+        for (int action : new int[]{KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
+            KeyEvent event = new KeyEvent(now, now, action, KeyEvent.KEYCODE_UNKNOWN, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, scanCode, 0,
+                    InputDevice.SOURCE_KEYBOARD);
+            if (!Device.injectEvent(event, actionDisplayId, Device.INJECT_MODE_ASYNC)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void openLumenSession() {
+        try {
+            getUhidManager().open(LumenText.SESSION_ID, 0, 0, LumenText.SESSION_NAME, LumenText.SESSION_REPORT_DESC);
+        } catch (IOException e) {
+            Ln.w("Could not open the Lumen session device", e);
+        }
     }
 
     private Pair<Point, Integer> getEventPointAndDisplayId(Position position) {
